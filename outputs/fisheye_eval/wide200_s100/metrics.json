@@ -1,0 +1,83 @@
+{
+  "config": {
+    "scene_dir": "data/replica_fisheye/room0_wide200",
+    "exp": [
+      "pi3_undist",
+      "pi3_raw",
+      "pi3x_norays",
+      "pi3x_undist"
+    ],
+    "ray_clamp_deg": 75.0,
+    "start": 0,
+    "end": 1000,
+    "stride": 100,
+    "crop": 504,
+    "undist_fov": 90.0,
+    "out_dir": "outputs/fisheye_eval/wide200_s100",
+    "device": "cuda",
+    "pi3_ckpt": null,
+    "pi3x_ckpt": null
+  },
+  "metrics": {
+    "pi3_undist": {
+      "ATE_RMSE_m": 0.013196470159239264,
+      "RPE_trans_RMSE_m": 0.019894481768084102,
+      "RPE_rot_mean_deg": 0.42830759159254855,
+      "sim3_scale": 2.156377943496454,
+      "n_frames": 10,
+      "RRA_mean_deg": 0.38753714882492235,
+      "RTA_mean_deg": 0.7163549696789019,
+      "RRA@5": 1.0,
+      "RTA@5": 1.0,
+      "RRA@10": 1.0,
+      "RTA@10": 1.0,
+      "RRA@15": 1.0,
+      "RTA@15": 1.0
+    },
+    "pi3_raw": {
+      "ATE_RMSE_m": 0.30828889462939807,
+      "RPE_trans_RMSE_m": 0.38348914697079656,
+      "RPE_rot_mean_deg": 4.2540490398258335,
+      "sim3_scale": 1.2800484249931152,
+      "n_frames": 10,
+      "RRA_mean_deg": 6.469409959891032,
+      "RTA_mean_deg": 18.041418530258447,
+      "RRA@5": 0.37777777777777777,
+      "RTA@5": 0.08888888888888889,
+      "RRA@10": 0.8444444444444444,
+      "RTA@10": 0.2222222222222222,
+      "RRA@15": 0.9777777777777777,
+      "RTA@15": 0.4888888888888889
+    },
+    "pi3x_norays": {
+      "ATE_RMSE_m": 0.33317493165117607,
+      "RPE_trans_RMSE_m": 0.4063979709470258,
+      "RPE_rot_mean_deg": 5.170220843647368,
+      "sim3_scale": 0.4871604596088231,
+      "n_frames": 10,
+      "RRA_mean_deg": 6.181977307196454,
+      "RTA_mean_deg": 18.76910955408347,
+      "RRA@5": 0.35555555555555557,
+      "RTA@5": 0.08888888888888889,
+      "RRA@10": 0.9111111111111111,
+      "RTA@10": 0.26666666666666666,
+      "RRA@15": 0.9777777777777777,
+      "RTA@15": 0.5111111111111111
+    },
+    "pi3x_undist": {
+      "ATE_RMSE_m": 0.021383917536781736,
+      "RPE_trans_RMSE_m": 0.032589889222612564,
+      "RPE_rot_mean_deg": 0.5214321442618497,
+      "sim3_scale": 0.9792477210400786,
+      "n_frames": 10,
+      "RRA_mean_deg": 0.6611531916438754,
+      "RTA_mean_deg": 1.417314920877172,
+      "RRA@5": 1.0,
+      "RTA@5": 1.0,
+      "RRA@10": 1.0,
+      "RTA@10": 1.0,
+      "RRA@15": 1.0,
+      "RTA@15": 1.0
+    }
+  }
+}

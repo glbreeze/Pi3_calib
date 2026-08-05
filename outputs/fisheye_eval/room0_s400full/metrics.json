@@ -1,0 +1,83 @@
+{
+  "config": {
+    "scene_dir": "data/replica_fisheye/room0",
+    "exp": [
+      "pi3_undist",
+      "pi3_raw",
+      "pi3x_norays",
+      "pi3x_undist"
+    ],
+    "ray_clamp_deg": 75.0,
+    "start": 0,
+    "end": 2000,
+    "stride": 400,
+    "crop": 504,
+    "undist_fov": 90.0,
+    "out_dir": "outputs/fisheye_eval/room0_s400full",
+    "device": "cuda",
+    "pi3_ckpt": null,
+    "pi3x_ckpt": null
+  },
+  "metrics": {
+    "pi3_undist": {
+      "ATE_RMSE_m": 0.016832968716091853,
+      "RPE_trans_RMSE_m": 0.026369551251318957,
+      "RPE_rot_mean_deg": 0.25523214213328455,
+      "sim3_scale": 2.1588435279835014,
+      "n_frames": 5,
+      "RRA_mean_deg": 0.4002587388656432,
+      "RTA_mean_deg": 1.0477448161654652,
+      "RRA@5": 1.0,
+      "RTA@5": 1.0,
+      "RRA@10": 1.0,
+      "RTA@10": 1.0,
+      "RRA@15": 1.0,
+      "RTA@15": 1.0
+    },
+    "pi3_raw": {
+      "ATE_RMSE_m": 0.33214091839690246,
+      "RPE_trans_RMSE_m": 0.5494693118228321,
+      "RPE_rot_mean_deg": 3.553980129969211,
+      "sim3_scale": 1.6542651662225223,
+      "n_frames": 5,
+      "RRA_mean_deg": 4.2557746750955,
+      "RTA_mean_deg": 16.340797431592804,
+      "RRA@5": 0.8,
+      "RTA@5": 0.1,
+      "RRA@10": 1.0,
+      "RTA@10": 0.2,
+      "RRA@15": 1.0,
+      "RTA@15": 0.4
+    },
+    "pi3x_norays": {
+      "ATE_RMSE_m": 0.3459844892143348,
+      "RPE_trans_RMSE_m": 0.5789183375787732,
+      "RPE_rot_mean_deg": 3.4190128218126383,
+      "sim3_scale": 0.7172415869829998,
+      "n_frames": 5,
+      "RRA_mean_deg": 3.5329460587592605,
+      "RTA_mean_deg": 15.758811449855548,
+      "RRA@5": 1.0,
+      "RTA@5": 0.1,
+      "RRA@10": 1.0,
+      "RTA@10": 0.2,
+      "RRA@15": 1.0,
+      "RTA@15": 0.3
+    },
+    "pi3x_undist": {
+      "ATE_RMSE_m": 0.015841300100914415,
+      "RPE_trans_RMSE_m": 0.026786436645569348,
+      "RPE_rot_mean_deg": 0.3075557605387901,
+      "sim3_scale": 1.0627643486663825,
+      "n_frames": 5,
+      "RRA_mean_deg": 0.4289720400203789,
+      "RTA_mean_deg": 1.0662359854163284,
+      "RRA@5": 1.0,
+      "RTA@5": 1.0,
+      "RRA@10": 1.0,
+      "RTA@10": 1.0,
+      "RRA@15": 1.0,
+      "RTA@15": 1.0
+    }
+  }
+}

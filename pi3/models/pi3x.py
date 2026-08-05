@@ -475,7 +475,9 @@ class Pi3X(nn.Module, PyTorchModelHubMixin):
             pos = torch.cat([pos_special, pos_patch], dim=1)
 
         if self.use_multimodal:
-            if use_pose_mask.sum() == B * N:
+            # sum()==0: pose inject never fires (see loop below), so the huge
+            # (N*hw)^2 token mask would be allocated but never used — skip it.
+            if use_pose_mask.sum() in (0, B * N):
                 pose_inject_mask = None
             else:
                 view_interaction_mask = use_pose_mask.unsqueeze(2) & use_pose_mask.unsqueeze(1)

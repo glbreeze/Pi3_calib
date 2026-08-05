@@ -1,0 +1,55 @@
+{
+  "config": {
+    "scene_dir": "data/replica_fisheye/room0_wide200",
+    "exp": [
+      "pi3_undist",
+      "pi3_raw"
+    ],
+    "rig_tilt": 60.0,
+    "rig_fov": 100.0,
+    "rig_size": 336,
+    "ray_clamp_deg": 75.0,
+    "start": 0,
+    "end": 1000,
+    "stride": 25,
+    "crop": 504,
+    "frames": null,
+    "undist_fov": 90.0,
+    "out_dir": "outputs/fisheye_eval/wide200_s25",
+    "device": "cuda",
+    "pi3_ckpt": null,
+    "pi3x_ckpt": null
+  },
+  "metrics": {
+    "pi3_undist": {
+      "ATE_RMSE_m": 0.014097068121372328,
+      "RPE_trans_RMSE_m": 0.011661642246189612,
+      "RPE_rot_mean_deg": 0.1550603789323719,
+      "sim3_scale": 2.1282706316236255,
+      "n_frames": 40,
+      "RRA_mean_deg": 0.28488360999829904,
+      "RTA_mean_deg": 0.8085146975226845,
+      "RRA@5": 1.0,
+      "RTA@5": 0.9987179487179487,
+      "RRA@10": 1.0,
+      "RTA@10": 1.0,
+      "RRA@15": 1.0,
+      "RTA@15": 1.0
+    },
+    "pi3_raw": {
+      "ATE_RMSE_m": 0.3082644799355673,
+      "RPE_trans_RMSE_m": 0.1593773809550888,
+      "RPE_rot_mean_deg": 1.5119724898931306,
+      "sim3_scale": 1.298652298510235,
+      "n_frames": 40,
+      "RRA_mean_deg": 7.6208308267887395,
+      "RTA_mean_deg": 17.81906581203225,
+      "RRA@5": 0.36538461538461536,
+      "RTA@5": 0.09615384615384616,
+      "RRA@10": 0.6935897435897436,
+      "RTA@10": 0.2858974358974359,
+      "RRA@15": 0.9141025641025641,
+      "RTA@15": 0.4897435897435897
+    }
+  }
+}
