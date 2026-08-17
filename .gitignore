@@ -23,3 +23,6 @@ ckpts
 
 resize_demo_imgs.py
 img_dir_to_video.py
+# external code / datasets (not part of this repo)
+/DroidCalib/
+/Replica-Dataset/

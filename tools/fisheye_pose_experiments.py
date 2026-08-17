@@ -24,6 +24,7 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from pi3.utils.geometry import se3_inverse  # noqa: E402
+from tools.fisheye_camera import make_camera  # noqa: E402
 from tools.pose_metrics import evaluate  # noqa: E402
 
 
@@ -51,25 +52,16 @@ def load_clip(scene_dir, start, end, stride, crop, frames=None):
     return idxs, imgs, gt, rays, intr
 
 
-# ---------------------------------------------------------- DS camera undistort
+# ------------------------------------------------------- fisheye camera / views
 
 def ds_project(dirs, intr):
-    """Double-Sphere projection of unit dirs (...,3) -> pixel (u,v) + validity."""
-    x, y, z = dirs[..., 0], dirs[..., 1], dirs[..., 2]
-    xi, alpha = intr['xi'], intr['alpha']
-    d1 = np.sqrt(x * x + y * y + z * z)
-    zz = xi * d1 + z
-    d2 = np.sqrt(x * x + y * y + zz * zz)
-    denom = alpha * d2 + (1 - alpha) * zz
-    valid = denom > 1e-6
-    denom = np.where(valid, denom, 1.0)
-    u = intr['fx'] * x / denom + intr['cx']
-    v = intr['fy'] * y / denom + intr['cy']
-    return u, v, valid
+    """Project unit dirs (...,3) -> pixel (u,v) + validity, with any fisheye model
+    (`intr` may be a DS/OpenCV-fisheye dict or a camera object; see fisheye_camera.py)."""
+    return make_camera(intr).project(dirs)
 
 
 def undistort_maps(intr, out_size, out_fov_deg):
-    """Remap tables: target pinhole (out_size², horizontal FOV out_fov_deg) <- DS fisheye."""
+    """Remap tables: target pinhole (out_size², horizontal FOV out_fov_deg) <- fisheye."""
     f = (out_size / 2) / np.tan(np.radians(out_fov_deg) / 2)
     c = (out_size - 1) / 2
     uu, vv = np.meshgrid(np.arange(out_size), np.arange(out_size))
