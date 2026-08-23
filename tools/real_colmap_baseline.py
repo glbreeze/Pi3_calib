@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tools.fisheye_camera import OpenCVFisheyeCamera, load_insta360_camera  # noqa: E402
 from tools.real_fisheye_run import list_frames  # noqa: E402
 from tools.real_selfcalib import model_angular_diff_deg  # noqa: E402
+from tools.real_selfcalib_curve import gt_r_of_th  # noqa: E402
 
 
 def main():
@@ -45,6 +46,12 @@ def main():
                     help='freeze intrinsics at the init values (no BA refinement) — '
                          'pseudo-GT trajectory mode, init with --init_f = factory f')
     ap.add_argument('--knots_deg', type=str, default='16,32,48,64')
+    ap.add_argument('--gt_json', default=None,
+                    help='reference calibration as OpenCVFisheyeCamera kwargs json; '
+                         'default = insta360 factory manifest')
+    ap.add_argument('--img_dir', default=None,
+                    help='direct frame directory (png/jpg), overrides data_dir/images; '
+                         'mask synthesized from the valid disk (no masks/ dir needed)')
     ap.add_argument('--out_dir', default='outputs/real_fisheye/colmap_10f')
     args = ap.parse_args()
 
@@ -59,17 +66,30 @@ def main():
     mask_dir = os.path.join(ws, 'masks')
     os.makedirs(mask_dir)
 
-    cam_gt, _ = load_insta360_camera(args.data_dir)
-    idxs, paths = list_frames(args.data_dir, args.start, args.num, args.stride)
+    if args.gt_json:
+        cam_gt = OpenCVFisheyeCamera(**json.load(open(args.gt_json)))
+    else:
+        cam_gt, _ = load_insta360_camera(args.data_dir)
+    if args.img_dir:
+        files = sorted(f for f in os.listdir(args.img_dir) if f.endswith(('.png', '.jpg')))
+        idxs = list(range(args.start,
+                          min(args.start + args.num * args.stride, len(files)), args.stride))
+        paths = [os.path.join(args.img_dir, files[i]) for i in idxs]
+    else:
+        idxs, paths = list_frames(args.data_dir, args.start, args.num, args.stride)
     print(f'{len(idxs)} frames [{idxs[0]}..{idxs[-1]}] stride {args.stride}')
 
     # eroded valid-disk mask (kill features on the black border AND the disk edge circle)
-    mask = np.asarray(Image.open(os.path.join(args.data_dir, 'masks', 'valid_disk.png')))
-    if mask.ndim == 3:
-        mask = mask[..., 0]
-    yy, xx = np.mgrid[:mask.shape[0], :mask.shape[1]]
+    yy, xx = np.mgrid[:cam_gt.height, :cam_gt.width]
     rr = np.hypot(xx - cam_gt.cx, yy - cam_gt.cy)
-    mask = ((mask > 127) & (rr <= cam_gt.valid_radius - 8)).astype(np.uint8) * 255
+    disk = rr <= cam_gt.valid_radius - 8
+    mask_png = os.path.join(args.data_dir, 'masks', 'valid_disk.png')
+    if os.path.exists(mask_png) and not args.img_dir:
+        m = np.asarray(Image.open(mask_png))
+        if m.ndim == 3:
+            m = m[..., 0]
+        disk &= m > 127
+    mask = disk.astype(np.uint8) * 255
     for p in paths:
         name = os.path.basename(p)
         os.symlink(os.path.abspath(p), os.path.join(img_dir, name))
@@ -125,7 +145,7 @@ def main():
     print(f'\nCOLMAP: registered {rec.num_reg_images()}/{len(idxs)} images, '
           f'{rec.num_points3D()} 3D pts, {t_total:.0f}s (match {t_match:.0f}s)')
     print(f'  fx={fx:.2f} fy={fy:.2f} cx={cx:.2f} cy={cy:.2f} k={np.round(k, 5)}')
-    print(f'  GT:  f={cam_gt.fx:.2f} cx={cam_gt.cx} k=0')
+    print(f'  GT:  f={cam_gt.fx:.2f} cx={cam_gt.cx} k={np.round(np.asarray(getattr(cam_gt, "k", [0.]*4)), 5)}')
 
     # export cam->world poses (matched back to frame indices) + sparse points,
     # so this reconstruction can serve as a pseudo-GT trajectory for downstream eval
@@ -153,7 +173,7 @@ def main():
     th = np.radians([float(x) for x in args.knots_deg.split(',')])
     thd = th * (1 + k[0] * th ** 2 + k[1] * th ** 4 + k[2] * th ** 6 + k[3] * th ** 8)
     r_est = 0.5 * (fx + fy) * thd
-    r_gt = cam_gt.fx * th
+    r_gt = gt_r_of_th(cam_gt, th)
     print(f'  r(theta) at {args.knots_deg} deg: est {np.round(r_est, 1)} vs GT {np.round(r_gt, 1)} '
           f'(err {np.round(r_est - r_gt, 1)} px, rmse {np.sqrt(((r_est - r_gt) ** 2).mean()):.1f})')
     print(f'  model angular diff vs GT: {ang[0]:.3f} deg mean / {ang[1]:.3f} max')

@@ -28,9 +28,9 @@ from scipy.interpolate import PchipInterpolator
 from scipy.optimize import minimize
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tools.fisheye_camera import load_insta360_camera  # noqa: E402
+from tools.fisheye_camera import load_insta360_camera, OpenCVFisheyeCamera  # noqa: E402
 from tools.fisheye_pose_experiments import (  # noqa: E402
-    make_rig_views, to_tensor, run_model, load_pi3x)
+    make_rig_views, make_rig_views_xy, to_tensor, run_model, load_pi3x)
 from tools.real_fisheye_run import list_frames, load_images  # noqa: E402
 from tools.rig_selfcalib_optimize import allpairs_consistency  # noqa: E402
 
@@ -81,15 +81,23 @@ class RThetaCurveCamera:
         return np.stack([x * s, y * s, np.cos(th)], axis=-1)
 
 
+def gt_r_of_th(cam_gt, th):
+    """GT radial curve r(theta): supports KB4 (OpenCVFisheyeCamera) and pure equidistant."""
+    if hasattr(cam_gt, '_theta_d'):
+        return cam_gt.fx * cam_gt._theta_d(th)
+    return cam_gt.fx * th
+
+
 def curve_report(cam, cam_gt, knots_deg):
     """Per-knot r error (px) + mean angular diff over the valid disk."""
     th = np.radians(np.asarray(knots_deg))
     r_est = cam._fwd(th)
-    r_gt = cam_gt.fx * th  # factory model is exact equidistant
+    r_gt = gt_r_of_th(cam_gt, th)
     # angular diff over disk (sampled radially, uniform in r up to last-knot radius)
-    rs = np.linspace(10, min(cam_gt.valid_radius, float(cam_gt.fx * th[-1])), 200)
+    rs = np.linspace(10, min(cam_gt.valid_radius, float(r_gt[-1])), 200)
     t_est = np.interp(rs, cam._inv_r, cam._inv_t)
-    t_gt = rs / cam_gt.fx
+    td = np.linspace(0, cam_gt.theta_max, 2048)
+    t_gt = np.interp(rs, gt_r_of_th(cam_gt, td), td)
     return dict(knots_deg=list(map(float, np.degrees(th))),
                 r_est=list(map(float, r_est)), r_gt=list(map(float, r_gt)),
                 r_err_px=list(map(float, r_est - r_gt)),
@@ -102,10 +110,25 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--data_dir', default='/home/asus/datasets/'
                     'insta360-x5-front-all6534-opencv-fisheye-inverse-map-v1')
+    ap.add_argument('--gt_json', default=None,
+                    help='reference calibration as OpenCVFisheyeCamera kwargs json '
+                         '(e.g. Hilti Kalibr KB4); default = insta360 factory manifest')
+    ap.add_argument('--img_dir', default=None,
+                    help='direct frame directory (png/jpg), overrides data_dir/images')
+    ap.add_argument('--supersample', type=int, default=1,
+                    help='anti-aliasing supersample factor for rig rendering (4 recommended)')
+    ap.add_argument('--per_frame', action='store_true',
+                    help="forward each frame's rig views separately (no cross-frame "
+                         'attention): rescues large-baseline / disjoint-frame clips where '
+                         'joint context contaminates per-view poses; rot loss only')
     ap.add_argument('--start', type=int, default=0)
     ap.add_argument('--num', type=int, default=10)
     ap.add_argument('--stride', type=int, default=60)
     ap.add_argument('--rig_tilt', type=float, default=40.0)
+    ap.add_argument('--rig_tilt_y', type=float, default=None,
+                     help='if set, horizontal (left/right) rig views use this tilt instead of '
+                          '--rig_tilt, for rectangular sensors where the horizontal FOV is wider '
+                          'than vertical (--rig_tilt stays the vertical/up-down tilt)')
     ap.add_argument('--rig_fov', type=float, default=70.0)
     ap.add_argument('--rig_size', type=int, default=336)
     ap.add_argument('--knots_deg', type=str, default='20,40,60,80')
@@ -130,9 +153,19 @@ def main():
     args = ap.parse_args()
 
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
-    cam_gt, _ = load_insta360_camera(args.data_dir)
+    if args.gt_json:
+        cam_gt = OpenCVFisheyeCamera(**json.load(open(args.gt_json)))
+    else:
+        cam_gt, _ = load_insta360_camera(args.data_dir)
     knots_deg = [float(x) for x in args.knots_deg.split(',')]
-    idxs, paths = list_frames(args.data_dir, args.start, args.num, args.stride)
+    if args.img_dir:
+        files = sorted(f for f in os.listdir(args.img_dir)
+                       if f.endswith(('.png', '.jpg')))
+        idxs = list(range(args.start,
+                          min(args.start + args.num * args.stride, len(files)), args.stride))
+        paths = [os.path.join(args.img_dir, files[i]) for i in idxs]
+    else:
+        idxs, paths = list_frames(args.data_dir, args.start, args.num, args.stride)
     imgs_full = load_images(paths)
     print(f'{len(idxs)} frames, rig tilt {args.rig_tilt} fov {args.rig_fov}, '
           f'knots {knots_deg} deg, factory f={cam_gt.fx:.2f}', flush=True)
@@ -173,10 +206,20 @@ def main():
         cam = cam_from_x(x)
         if cam.r_knots[-1] > 1.6 * cam_gt.valid_radius:  # runaway guard
             return guard
-        views, E, _ = make_rig_views(imgs_full, cam, args.rig_size, args.rig_fov, args.rig_tilt)
+        if args.rig_tilt_y is not None:
+            views, E, _ = make_rig_views_xy(imgs_full, cam, args.rig_size, args.rig_fov,
+                                            args.rig_tilt, args.rig_tilt_y,
+                                            supersample=args.supersample)
+        else:
+            views, E, _ = make_rig_views(imgs_full, cam, args.rig_size, args.rig_fov, args.rig_tilt,
+                                         supersample=args.supersample)
         N, K = views.shape[:2]
-        pv = run_model(model, to_tensor(views.reshape(N * K, args.rig_size, args.rig_size, 3),
-                                        args.device), args.device).reshape(N, K, 4, 4)
+        if args.per_frame:
+            pv = np.stack([run_model(model, to_tensor(views[i], args.device), args.device)
+                           for i in range(N)])
+        else:
+            pv = run_model(model, to_tensor(views.reshape(N * K, args.rig_size, args.rig_size, 3),
+                                            args.device), args.device).reshape(N, K, 4, 4)
         rot, trans = allpairs_consistency(pv, E)
         history.append(dict(r_knots=list(map(float, cam.r_knots)), rot=rot, trans=trans))
         print(f'[{len(history):3d}] r={np.round(cam.r_knots, 1)}  '
@@ -191,7 +234,7 @@ def main():
         x0 = np.log(np.diff(np.concatenate([[0.0], r_init])))
     cam0 = cam_from_x(x0)
     rep0 = curve_report(cam0, cam_gt, knots_deg)
-    print(f'init r={np.round(r_init, 1)} (GT {np.round(cam_gt.fx * th0, 1)}), '
+    print(f'init r={np.round(r_init, 1)} (GT {np.round(gt_r_of_th(cam_gt, th0), 1)}), '
           f'curve rmse {rep0["r_rmse_px"]:.1f} px, ang {rep0["ang_mean_deg"]:.2f} deg')
 
     simplex = [x0] + [x0 + np.eye(len(x0))[i] * 0.08 for i in range(len(x0))]
@@ -203,10 +246,20 @@ def main():
     rep = curve_report(cam_est, cam_gt, knots_deg)
 
     # floor: trans residual at the factory camera under the same rig
-    views, E, _ = make_rig_views(imgs_full, cam_gt, args.rig_size, args.rig_fov, args.rig_tilt)
+    if args.rig_tilt_y is not None:
+        views, E, _ = make_rig_views_xy(imgs_full, cam_gt, args.rig_size, args.rig_fov,
+                                        args.rig_tilt, args.rig_tilt_y,
+                                        supersample=args.supersample)
+    else:
+        views, E, _ = make_rig_views(imgs_full, cam_gt, args.rig_size, args.rig_fov, args.rig_tilt,
+                                     supersample=args.supersample)
     N, K = views.shape[:2]
-    pv = run_model(model, to_tensor(views.reshape(N * K, args.rig_size, args.rig_size, 3),
-                                    args.device), args.device).reshape(N, K, 4, 4)
+    if args.per_frame:
+        pv = np.stack([run_model(model, to_tensor(views[i], args.device), args.device)
+                       for i in range(N)])
+    else:
+        pv = run_model(model, to_tensor(views.reshape(N * K, args.rig_size, args.rig_size, 3),
+                                        args.device), args.device).reshape(N, K, 4, 4)
     rot_gt, trans_gt = allpairs_consistency(pv, E)
 
     summary = dict(config=vars(args), init=rep0, est=rep, nfev=int(res.nfev),

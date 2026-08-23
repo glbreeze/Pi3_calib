@@ -37,6 +37,8 @@ def main():
     ap.add_argument('--rig_fov', type=float, default=100.0)
     ap.add_argument('--rig_size', type=int, default=336)
     ap.add_argument('--f_rels', type=str, default='0.85,0.90,0.95,1.00,1.05,1.10,1.15,1.20,1.25,1.30')
+    ap.add_argument('--supersample', type=int, default=1,
+                    help='anti-alias the rig-view remap: render at Nx then INTER_AREA down')
     ap.add_argument('--out', default='outputs/real_fisheye/selfcalib_scan/scan.json')
     ap.add_argument('--device', default='cuda')
     ap.add_argument('--pi3x_ckpt', default=None)
@@ -53,7 +55,8 @@ def main():
     rows = []
     for fr in [float(x) for x in args.f_rels.split(',')]:
         cam = make_cam(cam_gt.fx * fr, 0.0, 0.0, cam_gt)
-        views, E, _ = make_rig_views(imgs_full, cam, args.rig_size, args.rig_fov, args.rig_tilt)
+        views, E, _ = make_rig_views(imgs_full, cam, args.rig_size, args.rig_fov, args.rig_tilt,
+                                     supersample=args.supersample)
         N, K = views.shape[:2]
         black = [float((views[:, k].sum(-1) == 0).mean()) for k in range(K)]
         res = run_model(model, to_tensor(views.reshape(N * K, args.rig_size, args.rig_size, 3),

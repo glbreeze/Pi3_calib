@@ -86,12 +86,69 @@ def rig_rotations(tilt_deg):
     return [np.eye(3), rot('y', t), rot('y', -t), rot('x', t), rot('x', -t)]
 
 
-def make_rig_views(imgs_full, intr, view_size, view_fov_deg, tilt_deg):
+def rig_rotations_xy(tilt_x_deg, tilt_y_deg):
+    """Like rig_rotations but with independent tilt magnitude per axis: tilt_y_deg
+    for the horizontal (left/right, y-axis rotation) views, tilt_x_deg for the
+    vertical (up/down, x-axis rotation) views. Lets a rectangular sensor (FOV_h !=
+    FOV_v) push the wider axis further out without black-edging the narrower one."""
+    tx, ty = np.radians(tilt_x_deg), np.radians(tilt_y_deg)
+
+    def rot(axis, a):
+        c, s = np.cos(a), np.sin(a)
+        if axis == 'y':
+            return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+        return np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+
+    return [np.eye(3), rot('y', ty), rot('y', -ty), rot('x', tx), rot('x', -tx)]
+
+
+def make_rig_views_xy(imgs_full, intr, view_size, view_fov_deg, tilt_x_deg, tilt_y_deg, supersample=1):
+    """Same as make_rig_views but using rig_rotations_xy (independent tilt per axis).
+    view_fov_deg stays a single shared value (all 5 views keep identical pinhole
+    intrinsics) — only the rotation magnitude differs by axis, so this is a drop-in
+    swap for make_rig_views with no change to downstream intrinsics handling."""
+    s = int(supersample)
+    size_hi = view_size * s
+    f = (size_hi / 2) / np.tan(np.radians(view_fov_deg) / 2)
+    c = (size_hi - 1) / 2
+    uu, vv = np.meshgrid(np.arange(size_hi), np.arange(size_hi))
+    d_view = np.stack([(uu - c) / f, (vv - c) / f, np.ones_like(uu, dtype=np.float64)], axis=-1)
+    d_view /= np.linalg.norm(d_view, axis=-1, keepdims=True)
+
+    Rs = rig_rotations_xy(tilt_x_deg, tilt_y_deg)
+    maps = []
+    for R in Rs:
+        d_cam = d_view @ R.T
+        u, v, valid = ds_project(d_cam, intr)
+        u = np.where(valid, u, -1.0)
+        maps.append((u.astype(np.float32), v.astype(np.float32)))
+
+    N, K = len(imgs_full), len(Rs)
+    views = np.zeros((N, K, view_size, view_size, 3), dtype=np.uint8)
+    for i, im in enumerate(imgs_full):
+        for k, (mu, mv) in enumerate(maps):
+            hi = cv2.remap(im, mu, mv, interpolation=cv2.INTER_LINEAR,
+                           borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+            views[i, k] = hi if s == 1 else cv2.resize(
+                hi, (view_size, view_size), interpolation=cv2.INTER_AREA)
+    E = np.tile(np.eye(4), (K, 1, 1))
+    E[:, :3, :3] = np.stack(Rs)
+    return views, E, dict(fx=f / s, fy=f / s, cx=(view_size - 1) / 2, cy=(view_size - 1) / 2)
+
+
+def make_rig_views(imgs_full, intr, view_size, view_fov_deg, tilt_deg, supersample=1):
     """Split fisheye frames into K virtual pinhole views (pure rotations, known extrinsics).
-    Returns views (N, K, s, s, 3) uint8, E (K, 4, 4) view->cam, pinhole intrinsics dict."""
-    f = (view_size / 2) / np.tan(np.radians(view_fov_deg) / 2)
-    c = (view_size - 1) / 2
-    uu, vv = np.meshgrid(np.arange(view_size), np.arange(view_size))
+    Returns views (N, K, s, s, 3) uint8, E (K, 4, 4) view->cam, pinhole intrinsics dict.
+
+    supersample=S renders the remap at S*view_size then box-downsamples (INTER_AREA):
+    an anti-aliasing prefilter matched to the local warp Jacobian (the fisheye->view
+    map minifies up to ~4x per axis on the real 1600px equidistant bundle, so plain
+    INTER_LINEAR at S=1 aliases). Output pixel centers coincide with the S=1 grid."""
+    s = int(supersample)
+    size_hi = view_size * s
+    f = (size_hi / 2) / np.tan(np.radians(view_fov_deg) / 2)
+    c = (size_hi - 1) / 2
+    uu, vv = np.meshgrid(np.arange(size_hi), np.arange(size_hi))
     d_view = np.stack([(uu - c) / f, (vv - c) / f, np.ones_like(uu, dtype=np.float64)], axis=-1)
     d_view /= np.linalg.norm(d_view, axis=-1, keepdims=True)
 
@@ -107,11 +164,13 @@ def make_rig_views(imgs_full, intr, view_size, view_fov_deg, tilt_deg):
     views = np.zeros((N, K, view_size, view_size, 3), dtype=np.uint8)
     for i, im in enumerate(imgs_full):
         for k, (mu, mv) in enumerate(maps):
-            views[i, k] = cv2.remap(im, mu, mv, interpolation=cv2.INTER_LINEAR,
-                                    borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+            hi = cv2.remap(im, mu, mv, interpolation=cv2.INTER_LINEAR,
+                           borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+            views[i, k] = hi if s == 1 else cv2.resize(
+                hi, (view_size, view_size), interpolation=cv2.INTER_AREA)
     E = np.tile(np.eye(4), (K, 1, 1))
     E[:, :3, :3] = np.stack(Rs)
-    return views, E, dict(fx=f, fy=f, cx=c, cy=c)
+    return views, E, dict(fx=f / s, fy=f / s, cx=(view_size - 1) / 2, cy=(view_size - 1) / 2)
 
 
 def rig_ownership_masks(intr, view_size, view_fov_deg, tilt_deg, fisheye_size=512):
