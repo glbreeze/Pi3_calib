@@ -209,4 +209,8 @@ class Pi3XVO:
     def _apply_sim3_to_poses(self, poses, sim3):
         sim3_expanded = sim3.unsqueeze(1)
         out_poses = torch.matmul(sim3_expanded, poses)
+        # sim3[:, :3, :3] is s*R: renormalize so pose rotations stay orthonormal
+        # (camera centers keep the scaled-frame position s*R*t + t_s)
+        s = torch.det(sim3[:, :3, :3]).clamp_min(1e-12).pow(1.0 / 3.0)
+        out_poses[..., :3, :3] = out_poses[..., :3, :3] / s.view(-1, 1, 1, 1)
         return out_poses
