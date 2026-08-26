@@ -136,14 +136,19 @@ def make_rig_views_xy(imgs_full, intr, view_size, view_fov_deg, tilt_x_deg, tilt
     return views, E, dict(fx=f / s, fy=f / s, cx=(view_size - 1) / 2, cy=(view_size - 1) / 2)
 
 
-def make_rig_views(imgs_full, intr, view_size, view_fov_deg, tilt_deg, supersample=1):
+def make_rig_views(imgs_full, intr, view_size, view_fov_deg, tilt_deg, supersample=1,
+                   roll_deg=0.0):
     """Split fisheye frames into K virtual pinhole views (pure rotations, known extrinsics).
     Returns views (N, K, s, s, 3) uint8, E (K, 4, 4) view->cam, pinhole intrinsics dict.
 
     supersample=S renders the remap at S*view_size then box-downsamples (INTER_AREA):
     an anti-aliasing prefilter matched to the local warp Jacobian (the fisheye->view
     map minifies up to ~4x per axis on the real 1600px equidistant bundle, so plain
-    INTER_LINEAR at S=1 aliases). Output pixel centers coincide with the S=1 grid."""
+    INTER_LINEAR at S=1 aliases). Output pixel centers coincide with the S=1 grid.
+
+    roll_deg rotates the whole rig assembly about the optical axis (Rz(roll) @ R_v):
+    same coverage extent, different azimuthal sampling phase (period 90 deg for the
+    4-fold-symmetric rig)."""
     s = int(supersample)
     size_hi = view_size * s
     f = (size_hi / 2) / np.tan(np.radians(view_fov_deg) / 2)
@@ -153,6 +158,10 @@ def make_rig_views(imgs_full, intr, view_size, view_fov_deg, tilt_deg, supersamp
     d_view /= np.linalg.norm(d_view, axis=-1, keepdims=True)
 
     Rs = rig_rotations(tilt_deg)
+    if roll_deg:
+        a = np.radians(roll_deg)
+        Rz = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+        Rs = [Rz @ R for R in Rs]
     maps = []
     for R in Rs:
         d_cam = d_view @ R.T

@@ -63,6 +63,10 @@ def main():
     ap.add_argument('--init_f_rel', type=float, default=1.15,
                     help='init curve = equidistant, f = small-angle GT focal * this')
     ap.add_argument('--init_k1', type=float, default=0.0)
+    ap.add_argument('--loss', choices=['trans', 'rot'], default='trans',
+                    help='trans: intra-rig translation residual (default recipe); rot: '
+                         'intra-rig rotation residual in deg (the only live channel at '
+                         'N=1, cf. real-data fewframe experiments 3)')
     ap.add_argument('--maxfev', type=int, default=80)
     ap.add_argument('--out', default='outputs/fisheye_eval/selfcalib_opt/curve_run.json')
     ap.add_argument('--device', default='cuda')
@@ -99,10 +103,12 @@ def main():
         return RThetaCurveCamera(knots_deg, r_knots, gt_intr['cx'], gt_intr['cy'],
                                  128.0, None, gt_intr['width'], gt_intr['height'])
 
+    guard = 90.0 if args.loss == 'rot' else 10.0
+
     def objective(x):
         cam = cam_from_x(x)
         if cam.r_knots[-1] > 400:
-            return 10.0
+            return guard
         views, E, _ = make_rig_views(imgs_full, cam, args.rig_size, args.rig_fov,
                                      args.rig_tilt)
         N, K = views.shape[:2]
@@ -112,7 +118,7 @@ def main():
         history.append(dict(r_knots=list(map(float, cam.r_knots)), rot=rot, trans=trans))
         print(f'[{len(history):3d}] r={np.round(cam.r_knots, 1)}  '
               f'trans={trans:.4f} rot={rot:.3f}', flush=True)
-        return trans
+        return rot if args.loss == 'rot' else trans
 
     x0 = np.zeros(3)
     rep0 = curve_report(cam_from_x(x0), gt_intr, knots_deg)
@@ -120,9 +126,10 @@ def main():
           f'rmse {rep0["r_rmse_px"]:.1f} px, ang {rep0["ang_mean_deg"]:.2f} deg')
 
     simplex = [x0] + [x0 + np.eye(3)[i] * 0.08 for i in range(3)]
+    fatol = 0.01 if args.loss == 'rot' else 3e-4
     res = minimize(objective, x0, method='Nelder-Mead',
                    options=dict(initial_simplex=np.array(simplex), maxfev=args.maxfev,
-                                xatol=0.01, fatol=3e-4, adaptive=True))
+                                xatol=0.01, fatol=fatol, adaptive=True))
     cam_est = cam_from_x(res.x)
     rep = curve_report(cam_est, gt_intr, knots_deg)
 

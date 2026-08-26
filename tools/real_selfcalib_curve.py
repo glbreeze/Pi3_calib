@@ -130,12 +130,25 @@ def main():
                           '--rig_tilt, for rectangular sensors where the horizontal FOV is wider '
                           'than vertical (--rig_tilt stays the vertical/up-down tilt)')
     ap.add_argument('--rig_fov', type=float, default=70.0)
+    ap.add_argument('--rigs', default=None,
+                    help="comma list 'tilt:fov[:roll],...' — concatenate several rig "
+                         'configs into one super-rig (all views share the optical center, '
+                         'so absolute rotations stay known and allpairs_consistency covers '
+                         'cross-rig pairs too); overrides --rig_tilt/--rig_fov/--rig_tilt_y')
+    ap.add_argument('--rig_roll', type=float, default=0.0,
+                    help='rotate the rig assembly about the optical axis (deg): same '
+                         'coverage extent, different azimuthal sampling phase')
     ap.add_argument('--rig_size', type=int, default=336)
     ap.add_argument('--knots_deg', type=str, default='20,40,60,80')
     ap.add_argument('--init_f_rel', type=float, default=1.15,
                     help='init curve = equidistant with f = factory * this')
     ap.add_argument('--init_k1', type=float, default=0.0,
                     help='optional polynomial warp of the init curve')
+    ap.add_argument('--init_r_knots', default=None,
+                    help='comma list of base-curve radii at the knots (px), e.g. from an '
+                         'AnyCalib prediction; replaces the factory-equidistant base. The '
+                         'init curve is still scaled/warped by --init_f_rel/--init_k1, so '
+                         'a symmetric init pair centers on THIS curve (echo-to-prior)')
     ap.add_argument('--opt_mode', choices=['knots', 'scale', 'scale_shape'], default='knots',
                     help='knots: free log-increments (M params); scale: single global '
                          'log-scale on the init curve shape (1 param, well-conditioned); '
@@ -150,6 +163,14 @@ def main():
     ap.add_argument('--out', default='outputs/real_fisheye/selfcalib/curve_run.json')
     ap.add_argument('--device', default='cuda')
     ap.add_argument('--pi3x_ckpt', default=None)
+    ap.add_argument('--backbone', choices=['pi3x', 'da3'], default='pi3x',
+                    help='pose network: pi3x (default) or Depth Anything 3 '
+                         '(da3-large; backbone-generalization ablation). DA3 returns '
+                         'world-to-camera 3x4 extrinsics — adapter homogenizes+inverts.')
+    ap.add_argument('--da3_model', default='depth-anything/da3-large')
+    ap.add_argument('--da3_res', type=int, default=None,
+                    help='DA3 processing resolution (default: rig_size; 504 = DA3 native, '
+                         'markedly better floors/bowls than 336 on the smoke scan)')
     args = ap.parse_args()
 
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
@@ -170,12 +191,43 @@ def main():
     print(f'{len(idxs)} frames, rig tilt {args.rig_tilt} fov {args.rig_fov}, '
           f'knots {knots_deg} deg, factory f={cam_gt.fx:.2f}', flush=True)
 
-    model = load_pi3x(args.device, args.pi3x_ckpt, multimodal=False)
+    if args.backbone == 'da3':
+        import torch
+        from depth_anything_3.api import DepthAnything3
+        da3 = DepthAnything3.from_pretrained(args.da3_model).to(args.device).eval()
+        da3.device = torch.device(args.device)
+
+        def _poses(flat):  # (M, s, s, 3) uint8 -> (M, 4, 4) cam-to-world
+            pred = da3.inference(list(flat), process_res=args.da3_res or args.rig_size,
+                                 ref_view_strategy='first')
+            ex = np.asarray(pred.extrinsics, np.float64)
+            if ex.shape[-2] == 3:
+                ex = np.concatenate(
+                    [ex, np.tile([[[0.0, 0.0, 0.0, 1.0]]], (len(ex), 1, 1))], axis=1)
+            return np.linalg.inv(ex)
+    else:
+        model = load_pi3x(args.device, args.pi3x_ckpt, multimodal=False)
+
+        def _poses(flat):
+            return run_model(model, to_tensor(flat, args.device), args.device)
+
+    def predict_views(views):
+        N, K = views.shape[:2]
+        if args.per_frame:
+            return np.stack([_poses(views[i]) for i in range(N)])
+        return _poses(views.reshape(N * K, *views.shape[2:])).reshape(N, K, 4, 4)
+
     history = []
 
-    # init curve: perturbed equidistant (+ optional polynomial warp)
+    # init curve: perturbed equidistant (+ optional polynomial warp), or a supplied
+    # base curve (e.g. AnyCalib prediction) scaled/warped the same way
     th0 = np.radians(knots_deg)
-    r_init = cam_gt.fx * args.init_f_rel * th0 * (1 + args.init_k1 * th0 ** 2)
+    if args.init_r_knots:
+        r_base = np.array([float(x) for x in args.init_r_knots.split(',')])
+        assert len(r_base) == len(knots_deg)
+        r_init = r_base * args.init_f_rel * (1 + args.init_k1 * th0 ** 2)
+    else:
+        r_init = cam_gt.fx * args.init_f_rel * th0 * (1 + args.init_k1 * th0 ** 2)
 
     # smooth log-space shape basis over the knots, Gram-Schmidt-orthogonalized
     # against the constant (=scale) direction and each other: moving a shape
@@ -202,24 +254,34 @@ def main():
 
     guard = 90.0 if args.loss == 'rot' else 10.0
 
+    def build_views(cam):
+        if args.rigs:
+            vs, Es = [], []
+            for spec in args.rigs.split(','):
+                parts = [float(s) for s in spec.split(':')]
+                tilt, fov = parts[0], parts[1]
+                roll = parts[2] if len(parts) > 2 else 0.0
+                v, E, _ = make_rig_views(imgs_full, cam, args.rig_size, fov, tilt,
+                                         supersample=args.supersample, roll_deg=roll)
+                vs.append(v)
+                Es.append(E)
+            return np.concatenate(vs, axis=1), np.concatenate(Es, axis=0)
+        if args.rig_tilt_y is not None:
+            v, E, _ = make_rig_views_xy(imgs_full, cam, args.rig_size, args.rig_fov,
+                                        args.rig_tilt, args.rig_tilt_y,
+                                        supersample=args.supersample)
+        else:
+            v, E, _ = make_rig_views(imgs_full, cam, args.rig_size, args.rig_fov,
+                                     args.rig_tilt, supersample=args.supersample,
+                                     roll_deg=args.rig_roll)
+        return v, E
+
     def objective(x):
         cam = cam_from_x(x)
         if cam.r_knots[-1] > 1.6 * cam_gt.valid_radius:  # runaway guard
             return guard
-        if args.rig_tilt_y is not None:
-            views, E, _ = make_rig_views_xy(imgs_full, cam, args.rig_size, args.rig_fov,
-                                            args.rig_tilt, args.rig_tilt_y,
-                                            supersample=args.supersample)
-        else:
-            views, E, _ = make_rig_views(imgs_full, cam, args.rig_size, args.rig_fov, args.rig_tilt,
-                                         supersample=args.supersample)
-        N, K = views.shape[:2]
-        if args.per_frame:
-            pv = np.stack([run_model(model, to_tensor(views[i], args.device), args.device)
-                           for i in range(N)])
-        else:
-            pv = run_model(model, to_tensor(views.reshape(N * K, args.rig_size, args.rig_size, 3),
-                                            args.device), args.device).reshape(N, K, 4, 4)
+        views, E = build_views(cam)
+        pv = predict_views(views)
         rot, trans = allpairs_consistency(pv, E)
         history.append(dict(r_knots=list(map(float, cam.r_knots)), rot=rot, trans=trans))
         print(f'[{len(history):3d}] r={np.round(cam.r_knots, 1)}  '
@@ -246,20 +308,8 @@ def main():
     rep = curve_report(cam_est, cam_gt, knots_deg)
 
     # floor: trans residual at the factory camera under the same rig
-    if args.rig_tilt_y is not None:
-        views, E, _ = make_rig_views_xy(imgs_full, cam_gt, args.rig_size, args.rig_fov,
-                                        args.rig_tilt, args.rig_tilt_y,
-                                        supersample=args.supersample)
-    else:
-        views, E, _ = make_rig_views(imgs_full, cam_gt, args.rig_size, args.rig_fov, args.rig_tilt,
-                                     supersample=args.supersample)
-    N, K = views.shape[:2]
-    if args.per_frame:
-        pv = np.stack([run_model(model, to_tensor(views[i], args.device), args.device)
-                       for i in range(N)])
-    else:
-        pv = run_model(model, to_tensor(views.reshape(N * K, args.rig_size, args.rig_size, 3),
-                                        args.device), args.device).reshape(N, K, 4, 4)
+    views, E = build_views(cam_gt)
+    pv = predict_views(views)
     rot_gt, trans_gt = allpairs_consistency(pv, E)
 
     summary = dict(config=vars(args), init=rep0, est=rep, nfev=int(res.nfev),
